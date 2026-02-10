@@ -504,6 +504,38 @@
             color: #353740;
         }
 
+        .image-preview-chip {
+            display: none;
+            align-items: center;
+            gap: 8px;
+            padding: 4px 8px;
+            border-radius: 16px;
+            background: #f7f7f8;
+            border: 1px solid #e5e5e6;
+            font-size: 12px;
+            color: #353740;
+            max-width: 200px;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+
+        .image-preview-chip img {
+            width: 24px;
+            height: 24px;
+            border-radius: 4px;
+            object-fit: cover;
+        }
+
+        .image-preview-remove {
+            border: none;
+            background: transparent;
+            color: #8e8ea0;
+            cursor: pointer;
+            font-size: 14px;
+            padding: 0 4px;
+        }
+
         .input-field::placeholder {
             color: #8e8ea0;
         }
@@ -739,6 +771,25 @@
                         class="input-field"
                         placeholder="Enter product URL or press Enter to extract data"
                     >
+                    <!-- Pending image preview -->
+                    <div class="image-preview-chip" id="imagePreviewChip">
+                        <img id="imagePreviewThumb" alt="image preview">
+                        <span id="imagePreviewName"></span>
+                        <button type="button" class="image-preview-remove" id="imagePreviewRemove" title="Remove image">×</button>
+                    </div>
+                    <!-- Hidden file input for image upload -->
+                    <input 
+                        type="file" 
+                        id="imageInput" 
+                        accept="image/*" 
+                        style="display: none;"
+                    >
+                    <!-- Image upload button -->
+                    <button type="button" class="submit-btn" id="imageBtn" title="Upload or paste image">
+                        <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1M4 12l4-4 4 4 4-4 4 4M12 4v8"></path>
+                        </svg>
+                    </button>
                     <button type="button" class="submit-btn" id="submitBtn">
                         <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 19l9 2-9-18-9 18 9-2zm0 0v-8"></path>
@@ -756,6 +807,7 @@
     <script>
         let availableFields = [];
         let currentMode = 'quick'; // 'quick', 'single', 'multiple', 'csv'
+        let pendingImageFile = null;
 
         // Mode switching
         function switchMode(mode) {
@@ -808,6 +860,12 @@
             const grid = document.getElementById('fieldsGrid');
             try {
                 const response = await fetch('/api/fields');
+                
+                // Check if response is OK
+                if (!response.ok) {
+                    throw new Error(`Server error: ${response.status} ${response.statusText}`);
+                }
+                
                 const data = await response.json();
                 if (data.success && data.fields && data.fields.length > 0) {
                     availableFields = data.fields;
@@ -819,7 +877,11 @@
             } catch (error) {
                 console.error('Error loading fields:', error);
                 grid.className = 'fields-grid empty';
-                grid.innerHTML = 'Error loading fields. Please refresh the page.';
+                let errorMsg = error.message || 'Failed to load fields';
+                if (errorMsg === 'Failed to fetch') {
+                    errorMsg = 'Cannot connect to server. Please ensure the Flask server is running on http://localhost:5010';
+                }
+                grid.innerHTML = `Error loading fields: ${errorMsg}. Please refresh the page.`;
             }
         }
 
@@ -932,6 +994,12 @@
             let urls = [];
             let isMultiple = false;
 
+            // Special case: quick mode with pending image and no URL → run OCR image flow
+            if ((currentMode === 'quick' || currentMode === 'single') && pendingImageFile && !document.getElementById('quickSubmit').value.trim()) {
+                await uploadImageForOcr(pendingImageFile);
+                return;
+            }
+
             // Handle different modes
             if (currentMode === 'quick' || currentMode === 'single') {
                 url = currentMode === 'quick' 
@@ -982,6 +1050,21 @@
                         body: formData
                     });
 
+                    // Check if response is OK before parsing
+                    if (!response.ok) {
+                        let errorMessage = `Server error: ${response.status} ${response.statusText}`;
+                        try {
+                            const errorData = await response.json();
+                            if (errorData.error) {
+                                errorMessage = errorData.error;
+                            }
+                        } catch (e) {
+                            // If response is not JSON, use status text
+                        }
+                        displayResult({ error: errorMessage }, true);
+                        return;
+                    }
+
                     const result = await response.json();
                     
                     if (result.success) {
@@ -989,10 +1072,15 @@
                         // Clear file input
                         fileInput.value = '';
                     } else {
-                        displayResult({ error: result.error }, true);
+                        displayResult({ error: result.error || 'Unknown error occurred' }, true);
                     }
                 } catch (error) {
-                    displayResult({ error: error.message }, true);
+                    // Handle network errors, CORS errors, etc.
+                    let errorMessage = error.message || 'Failed to fetch';
+                    if (errorMessage === 'Failed to fetch') {
+                        errorMessage = 'Cannot connect to server. Please ensure the Flask server is running on http://localhost:5010';
+                    }
+                    displayResult({ error: errorMessage }, true);
                 } finally {
                     document.getElementById('loading').classList.remove('active');
                     document.getElementById('submitCsvBtn').disabled = false;
@@ -1027,6 +1115,21 @@
                     body: JSON.stringify(requestBody)
                 });
 
+                // Check if response is OK before parsing
+                if (!response.ok) {
+                    let errorMessage = `Server error: ${response.status} ${response.statusText}`;
+                    try {
+                        const errorData = await response.json();
+                        if (errorData.error) {
+                            errorMessage = errorData.error;
+                        }
+                    } catch (e) {
+                        // If response is not JSON, use status text
+                    }
+                    displayResult({ error: errorMessage }, true);
+                    return;
+                }
+
                 const result = await response.json();
                 
                 if (result.success) {
@@ -1040,10 +1143,15 @@
                         document.getElementById('multipleUrls').value = '';
                     }
                 } else {
-                    displayResult({ error: result.error }, true);
+                    displayResult({ error: result.error || 'Unknown error occurred' }, true);
                 }
             } catch (error) {
-                displayResult({ error: error.message }, true);
+                // Handle network errors, CORS errors, etc.
+                let errorMessage = error.message || 'Failed to fetch';
+                if (errorMessage === 'Failed to fetch') {
+                    errorMessage = 'Cannot connect to server. Please ensure the Flask server is running on http://localhost:5010';
+                }
+                displayResult({ error: errorMessage }, true);
             } finally {
                 document.getElementById('loading').classList.remove('active');
                 
@@ -1181,6 +1289,167 @@
 
         // Load fields on page load
         loadFields();
+
+        // ---------- Image upload / drag & drop / paste (OCR) ----------
+
+        async function uploadImageForOcr(file) {
+            if (!file) return;
+
+            const formData = new FormData();
+            formData.append('file', file);
+
+            // Collect selected fields (same logic as URL extraction)
+            const customFields = document.getElementById('customFields').value;
+            const checkboxes = document.querySelectorAll('input[name="fields"]:checked');
+            const selectedFields = Array.from(checkboxes).map(cb => cb.value);
+
+            let fields = [...selectedFields];
+            if (customFields.trim()) {
+                const custom = customFields.split(',').map(f => f.trim()).filter(f => f);
+                fields = [...fields, ...custom];
+            }
+            if (fields.length > 0) {
+                formData.append('fields', fields.join(','));
+            }
+
+            // Reuse loading UI
+            document.getElementById('loading').classList.add('active');
+            document.getElementById('resultSection').classList.remove('active');
+
+            try {
+                const response = await fetch('/api/ocr-image', {
+                    method: 'POST',
+                    body: formData
+                });
+
+                const result = await response.json().catch(() => null);
+
+                if (!response.ok || !result) {
+                    const msg = (result && result.error) || `Server error: ${response.status} ${response.statusText}`;
+                    displayResult({ error: msg }, true);
+                    return;
+                }
+
+                if (result.success) {
+                    displayResult(result.data);
+                } else {
+                    displayResult({ error: result.error || 'Unknown OCR error' }, true);
+                }
+            } catch (error) {
+                let errorMessage = error.message || 'Failed to fetch';
+                if (errorMessage === 'Failed to fetch') {
+                    errorMessage = 'Cannot connect to server. Please ensure the Flask server is running on http://localhost:5010';
+                }
+                displayResult({ error: errorMessage }, true);
+            } finally {
+                document.getElementById('loading').classList.remove('active');
+
+                // Clear pending image and preview after processing
+                pendingImageFile = null;
+                const chip = document.getElementById('imagePreviewChip');
+                if (chip) {
+                    chip.style.display = 'none';
+                }
+            }
+        }
+
+        function setPendingImage(file) {
+            if (!file) return;
+            pendingImageFile = file;
+
+            const chip = document.getElementById('imagePreviewChip');
+            const thumb = document.getElementById('imagePreviewThumb');
+            const nameSpan = document.getElementById('imagePreviewName');
+
+            if (!chip || !thumb || !nameSpan) return;
+
+            nameSpan.textContent = file.name || 'pasted image';
+
+            try {
+                const reader = new FileReader();
+                reader.onload = (e) => {
+                    thumb.src = e.target.result;
+                    chip.style.display = 'flex';
+                };
+                reader.readAsDataURL(file);
+            } catch (err) {
+                chip.style.display = 'flex';
+            }
+        }
+
+        const imageInput = document.getElementById('imageInput');
+        const imageBtn = document.getElementById('imageBtn');
+        const inputWrapper = document.querySelector('.input-wrapper');
+        const imagePreviewRemove = document.getElementById('imagePreviewRemove');
+
+        if (imagePreviewRemove) {
+            imagePreviewRemove.addEventListener('click', () => {
+                pendingImageFile = null;
+                const chip = document.getElementById('imagePreviewChip');
+                if (chip) chip.style.display = 'none';
+            });
+        }
+
+        if (imageBtn && imageInput && inputWrapper) {
+            imageBtn.addEventListener('click', () => {
+                imageInput.click();
+            });
+
+            imageInput.addEventListener('change', (e) => {
+                const file = e.target.files && e.target.files[0];
+                if (file) {
+                    setPendingImage(file);
+                    // reset so same file can be chosen again
+                    e.target.value = '';
+                }
+            });
+
+            // Drag & drop support
+            ['dragenter', 'dragover'].forEach(eventName => {
+                inputWrapper.addEventListener(eventName, (e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    inputWrapper.style.borderColor = '#10a37f';
+                });
+            });
+
+            ['dragleave', 'dragend', 'drop'].forEach(eventName => {
+                inputWrapper.addEventListener(eventName, (e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (eventName !== 'drop') {
+                        inputWrapper.style.borderColor = '#d1d5db';
+                    }
+                });
+            });
+
+            inputWrapper.addEventListener('drop', (e) => {
+                inputWrapper.style.borderColor = '#d1d5db';
+                const files = e.dataTransfer && e.dataTransfer.files;
+                if (files && files.length > 0) {
+                    const file = files[0];
+                    if (file.type && file.type.startsWith('image/')) {
+                        setPendingImage(file);
+                    }
+                }
+            });
+
+            // Paste image support (when focus is anywhere on page)
+            document.addEventListener('paste', (e) => {
+                if (!e.clipboardData) return;
+                const items = e.clipboardData.items;
+                for (let i = 0; i < items.length; i++) {
+                    const item = items[i];
+                    if (item.kind === 'file' && item.type.startsWith('image/')) {
+                        const file = item.getAsFile();
+                        if (file) {
+                            setPendingImage(file);
+                            break;
+                        }
+                    }
+                }
+            });
+        }
     </script>
 </body>
 </html>

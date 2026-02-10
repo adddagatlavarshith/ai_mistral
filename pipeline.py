@@ -166,24 +166,6 @@ FIELD_DEFINITIONS = {
         "type": "string",
         "example": "20% off"
     },
-    "markdown": {
-        "description": "Discount percentage or amount (markdown means discount)",
-        "rules": [
-            "Find discount/markdown information:",
-            "- Look for '% off', 'discount', 'markdown', 'save', 'off', 'reduction'",
-            "- Patterns: '20% off', 'Save 20%', '₹100 off', '20% discount', '54% off', '54% markdown'",
-            "- Look for percentage discounts like '54%', '20%', '30%' near price or MRP",
-            "- May appear as '54% off', 'Save 54%', '54% discount', '54% markdown'",
-            "- Extract the discount percentage or amount",
-            "- CRITICAL: Read percentage EXACTLY as shown - if you see '54% off', extract exactly '54%' or '54% off', not '50%' or '60%'",
-            "- OCR may split: '54%' might appear as '54 %' or '5 4%' - read as exactly '54%'",
-            "- Read each digit carefully: '54%' not '50%' or '64%' (unless shown)",
-            "- Return as string with percentage symbol (e.g., '54%', '54% off', '20%')",
-            "- If discount amount is shown (like '₹100 off'), extract that instead"
-        ],
-        "type": "string",
-        "example": "54% off"
-    },
     "availability": {
         "description": "Product availability status",
         "rules": [
@@ -194,22 +176,6 @@ FIELD_DEFINITIONS = {
         ],
         "type": "string",
         "example": "In Stock"
-    },
-    "synonyms": {
-        "description": "Product synonyms, alternative names, or related search terms",
-        "rules": [
-            "Find synonyms, alternative names, or related terms for the product:",
-            "- Look for alternative product names, variations, or similar terms",
-            "- Check for related keywords, search terms, or tags",
-            "- May appear in product tags, keywords section, or related products",
-            "- Look for terms like 'also known as', 'also called', 'similar to', 'related terms'",
-            "- Extract all alternative names, variations, or synonyms",
-            "- Can be comma-separated list or array of terms",
-            "- If multiple synonyms found, extract all of them",
-            "- Return as string (comma-separated) or array"
-        ],
-        "type": "string",
-        "example": "T-shirt, Tee, Shirt, Top"
     }
 }
 
@@ -658,6 +624,61 @@ def run(url, fields=None, use_dom_first=True, use_ocr_fallback=True):
                 error_result["error"] = str(e)
                 return error_result
     
+    # Delegate to shared text-processing helper
+    return _run_from_extracted_text(
+        extracted_text=extracted_text,
+        fields=fields,
+        source=source,
+        dom_rating=dom_rating,
+    )
+
+
+def run_from_text(extracted_text, fields=None, source="ocr_image"):
+    """
+    Run the extraction pipeline starting from already-extracted text
+    (e.g., OCR text from an uploaded image), instead of from a URL.
+    """
+    # Normalize fields in the same way as run()
+    if fields is None:
+        fields = ["rating", "review"]
+    elif isinstance(fields, str):
+        fields = [fields]
+    
+    FIELD_ALIASES = {
+        "m.r.p.": "mrp",
+        "mrp": "mrp",
+        "maximum retail price": "mrp",
+        "list price": "mrp",
+        "original price": "mrp"
+    }
+    
+    normalized_fields = []
+    for field in fields:
+        field_lower = field.lower().strip()
+        if field_lower in FIELD_ALIASES:
+            normalized_fields.append(FIELD_ALIASES[field_lower])
+        else:
+            valid_fields_lower = {k.lower(): k for k in FIELD_DEFINITIONS.keys()}
+            if field_lower in valid_fields_lower:
+                normalized_fields.append(valid_fields_lower[field_lower])
+            else:
+                normalized_fields.append(field)
+    
+    fields = normalized_fields or ["rating", "review"]
+    
+    return _run_from_extracted_text(
+        extracted_text=extracted_text,
+        fields=fields,
+        source=source,
+        dom_rating=None,
+    )
+
+
+def _run_from_extracted_text(extracted_text, fields, source, dom_rating=None):
+    """
+    Core logic that takes extracted text + requested fields and
+    returns the structured result dict. Shared by run() and run_from_text().
+    """
     if len(extracted_text.strip()) < 10:
         error_result = {f: None for f in fields}
         error_result["source"] = source
@@ -824,27 +845,26 @@ def run(url, fields=None, use_dom_first=True, use_ocr_fallback=True):
         except ImportError:
             pass
         
-        # Try local model first, fallback to API if it fails
+        # ALWAYS prioritize token over local model
         import os
         api_key = os.environ.get("HF_TOKEN") or os.environ.get("MISTRAL_API_KEY")
         
-        # Check if local model is available
+        # Only use local model if NO token is available
         from call_model_hf import get_local_model_path
-        local_model_available = get_local_model_path() is not None
+        use_local = not api_key and get_local_model_path() is not None
         
         # Detect if we should use Mistral API (if token exists and doesn't start with "hf_")
         use_mistral = api_key and not api_key.startswith("hf_")
         
-        # call_hf_inference will try local model first, then fallback to API
-        # We'll determine which one was used based on the response structure
+        if use_local:
+            print("Using local model (no API/token available)...")
+        elif use_mistral:
+            print("Calling Mistral API...")
+        else:
+            print("Calling Hugging Face API...")
+        
         out = call_hf_inference(prompt, use_mistral_api=use_mistral)
-        
-        # Determine if response came from local model or API
-        # Local model returns {"generated_text": "..."}, API returns different structure
-        is_local = isinstance(out, dict) and "generated_text" in out and local_model_available
-        is_mistral = use_mistral and not is_local
-        
-        model_txt = extract_json_from_response(out, is_mistral=is_mistral, is_local=is_local)
+        model_txt = extract_json_from_response(out, is_mistral=use_mistral, is_local=use_local)
         
         # Debug: print FULL model response
         print(f"\n{'='*60}")
@@ -990,6 +1010,22 @@ def run(url, fields=None, use_dom_first=True, use_ocr_fallback=True):
                                         numeric_value = float(numeric_str)
                                         # Log the extracted value for debugging
                                         print(f"Extracted {field}: '{value}' (numeric: {numeric_value})")
+
+                                        # Heuristic fix for common OCR error: extra leading digit (e.g. 2197 vs 197)
+                                        # If we have a 4‑digit number and the last 3 digits also appear as an isolated
+                                        # price in the OCR text, prefer the 3‑digit value.
+                                        if field == "price" and numeric_value >= 1000 and numeric_value < 10000:
+                                            last_three = str(int(numeric_value))[-3:]
+                                            # Look for occurrences of the 3‑digit number near a currency symbol
+                                            price_pattern = rf'₹\s*{last_three}\b'
+                                            if re.search(price_pattern, extracted_text):
+                                                print(f"🔧 Adjusting price from {numeric_value} to {last_three} based on OCR context")
+                                                numeric_value = float(last_three)
+                                                # Preserve currency symbol in string value if present
+                                                if "₹" in value:
+                                                    value = f"₹{last_three}"
+                                                else:
+                                                    value = last_three
                                         
                                         # Special validation for MRP - check if it looks like ratings count
                                         if field == "mrp":
